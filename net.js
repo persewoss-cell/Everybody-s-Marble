@@ -117,6 +117,46 @@
     });
   }
 
+  // 방이 있는지 찾기: 저장된 방 상태, 방장 기기의 신호(ping), 방 목록 정보 중 하나라도 오면 있는 것
+  // (중계 서버가 저장된 상태를 늦게 주거나 못 줄 때도 방장이 살아 있으면 들어갈 수 있게)
+  function findRoom(client, code, waitMs) {
+    return new Promise((resolve) => {
+      const ts = { [topic(code, 'state')]: 'state', [topic(code, 'ping')]: 'ping', [listingTopic(code)]: 'listing' };
+      let done = false;
+      let seen = null;
+      const onMsg = (tp, payload) => {
+        const kind = ts[tp];
+        if (!kind || done) return;
+        if (!payload || !payload.length) return; // 닫힌 방
+        if (kind === 'state') {
+          const st = safeParse(payload);
+          if (st && st.state) return finish({ state: st });
+          return;
+        }
+        if (kind === 'listing') {
+          const info = safeParse(payload);
+          if (!info || Date.now() - (info.at || 0) > LISTING_FRESH_MS || info.status === 'ended') return;
+        }
+        // 방장이 살아 있음: 저장된 상태가 곧 올 수 있으니 조금만 더 기다렸다가
+        if (!seen) {
+          seen = kind;
+          setTimeout(() => finish({ alive: true }), 1200);
+        }
+      };
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        client.removeListener('message', onMsg);
+        client.unsubscribe(Object.keys(ts));
+        resolve(v);
+      };
+      const timer = setTimeout(() => finish(null), waitMs);
+      client.on('message', onMsg);
+      client.subscribe(Object.keys(ts), { qos: 1 });
+    });
+  }
+
   function safeParse(buf) {
     try {
       return JSON.parse(typeof buf === 'string' ? buf : new TextDecoder().decode(buf));
@@ -136,11 +176,44 @@
       return null;
     }
   }
+  // 저장 공간이 꽉 차면(지난 방들이 쌓여서) 오래된 방장 정보부터 지우고 다시 저장. 저장되면 true
   function saveHost(code, data) {
-    try {
-      localStorage.setItem(hostKey(code), JSON.stringify(data));
-    } catch {}
+    const text = JSON.stringify(data);
+    for (let tries = 0; tries < 30; tries++) {
+      try {
+        localStorage.setItem(hostKey(code), text);
+        return true;
+      } catch {
+        if (!pruneHosts(code, 1)) return false;
+      }
+    }
+    return false;
   }
+  // 다른 방들의 방장 정보 중 오래된 것부터 지움 (keep: 지금 방, max: 지울 개수). 지웠으면 true
+  function pruneHosts(keep, max, olderThanMs) {
+    const list = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith('marble-host-') || k === hostKey(keep)) continue;
+        let at = 0;
+        try { const d = JSON.parse(localStorage.getItem(k)); at = (d && d.room && d.room.updatedAt) || 0; } catch {}
+        list.push([k, at]);
+      }
+    } catch { return false; }
+    list.sort((a, b) => a[1] - b[1]);
+    let n = 0;
+    for (const [k, at] of list) {
+      if (n >= max || (olderThanMs && Date.now() - at < olderThanMs)) break;
+      try { localStorage.removeItem(k); n++; } catch {}
+    }
+    return n > 0;
+  }
+  // 처음 열 때: 3일 넘게 안 쓴 방장 정보는 정리
+  try {
+    const cur = JSON.parse(localStorage.getItem('marble-session') || 'null');
+    pruneHosts(cur && cur.code, 1000, 3 * 24 * 3600 * 1000);
+  } catch {}
   function dropHost(code) {
     try {
       localStorage.removeItem(hostKey(code));
@@ -179,6 +252,7 @@
         connect: () => {
           this.connected = true;
           if (this.host) this.publishState();
+          else this.askState();
           this.status();
         },
         close: down,
@@ -196,7 +270,7 @@
       if (this.host) {
         this.publishState();
         this.pingTimer = setInterval(() => this.ping(), HOST_PING_MS);
-      }
+      } else this.askState();
       this.watchTimer = setInterval(() => this.status(), 2000);
       // 화면을 다시 켜거나 인터넷이 돌아오면 바로 다시 연결
       this.wake = () => {
@@ -208,6 +282,14 @@
       window.addEventListener('online', this.wake);
       window.addEventListener('focus', this.wake);
       this.status();
+    }
+
+    // 참가자: 방장에게 방 상태를 보내 달라고 함 (저장된 상태가 안 오면 화면이 '연결 중'에 머물지 않게)
+    askState() {
+      setTimeout(() => {
+        if (this.closed || this.rev >= 0) return;
+        this.request('sync', {}).catch(() => {});
+      }, 1500);
     }
 
     status() {
@@ -285,6 +367,8 @@
           if (req.kind === 'action') {
             G.applyAction(room, pid, req.action);
             if (req.action.type === 'kick') delete H.tokens[req.action.playerId];
+          } else if (req.kind === 'sync') {
+            // 들어온 사람이 방 상태를 다시 보내 달라고 함 (중계 서버가 저장된 상태를 안 줄 때)
           } else if (req.kind === 'leave') {
             if (room.status === 'lobby' && pid !== room.hostId) {
               room.players = room.players.filter((p) => p.id !== pid);
@@ -345,7 +429,12 @@
       if (this.client && this.client.connected) {
         this.client.publish(topic(this.s.code, 'ping'), String(Date.now()), { qos: 0 });
         this.pings = (this.pings || 0) + 1;
-        if (this.pings % LISTING_EVERY === 0) this.publishListing();
+        if (this.pings % LISTING_EVERY === 0) {
+          this.publishListing();
+          // 중계 서버가 저장해 둔 방 상태를 잃었을 수도 있으니 가끔 다시 저장
+          const H = this.host;
+          this.client.publish(topic(this.s.code, 'state'), JSON.stringify({ rev: H.rev, epoch: H.epoch, at: Date.now(), state: G.publicState(H.room) }), { qos: 1, retain: true });
+        }
       }
     }
 
@@ -439,7 +528,10 @@
         const playerId = rand(6);
         const token = rand(16);
         const room = G.createRoom(code, name, playerId, mode, opts);
-        saveHost(code, { room, tokens: { [playerId]: token }, seen: {}, rev: 0, epoch: rand(4) });
+        if (!saveHost(code, { room, tokens: { [playerId]: token }, seen: {}, rev: 0, epoch: rand(4) })) {
+          release(client);
+          throw friendlyError('이 기기의 저장 공간이 부족해 방을 만들 수 없어요. 브라우저의 사이트 데이터를 지우거나 다른 브라우저로 해 주세요.');
+        }
         const session = { code, broker: url, playerId, token, cid: rand(6), host: true, name };
         return { session, client };
       }
@@ -458,20 +550,26 @@
       const session = { code, broker: url, playerId: H.room.hostId, token: H.tokens[H.room.hostId], cid: rand(6), host: true, name };
       return { session, client };
     }
+    // 중계 서버들에서 동시에 찾아봄 (방을 만든 서버를 먼저)
+    const urls = brokerList(brokerHint);
+    const tries = urls.map((url) => acquire(url).then(
+      (client) => findRoom(client, code, 5000).then((found) => ({ url, client, found })),
+      () => null,
+    ));
+    let hit = null;
     let reachable = false;
-    for (const url of brokerList(brokerHint)) {
-      let client;
-      try {
-        client = await acquire(url);
-      } catch {
-        continue;
-      }
-      reachable = true;
-      const existing = await peekRoom(client, code, 2000);
-      if (!existing || !existing.state) {
-        release(client);
-        continue;
-      }
+    await new Promise((resolve) => {
+      let left = tries.length;
+      tries.forEach((p) => p.then((r) => {
+        if (r) reachable = true;
+        if (r && r.found && !hit) { hit = r; resolve(); }
+        if (--left === 0) resolve();
+      }));
+    });
+    // 쓰지 않는 서버 연결은 돌려놓음
+    tries.forEach((p) => p.then((r) => { if (r && r !== hit) release(r.client); }));
+    if (hit) {
+      const { url, client } = hit;
       const cid = rand(6);
       const pending = new Map();
       const resTopic = topic(code, 'res/' + cid);
