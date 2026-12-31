@@ -6,6 +6,8 @@
   <meta name="theme-color" content="#1d2b53">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="마블 보조앱">
+  <meta name="description" content="모두의 마블 보드게임 돈 계산·차례 관리 보조앱">
   <title>모두의 마블 보조앱</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
@@ -22,5 +24,9 @@
   <script src="bot.js"></script>
   <script src="net.js"></script>
   <script src="app.js"></script>
+  <script>
+    // 크롬에서 앱으로 설치할 수 있게 (오프라인에서도 열림)
+    if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  </script>
 </body>
 </html>

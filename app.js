@@ -521,6 +521,7 @@
       </div>
       <div class="row mt"><button class="btn secondary" id="rules">규칙 요약</button>
         <a class="btn secondary" href="rulebook.pdf" download="모두의마블_보조앱_룰북.pdf" target="_blank">📖 룰북 PDF</a></div>
+      ${installed() ? '' : '<button class="btn secondary wide mt" id="install">📲 이 기기에 앱으로 설치</button>'}
       <div class="maker">만든이: 강형권 선생님</div>
     </div>`;
     bindTop();
@@ -576,11 +577,41 @@
       joinFromHome(code, N.brokerFromIndex(params.get('b')));
     };
     $app.querySelector('#rules').onclick = showRules;
+    if ($app.querySelector('#install')) $app.querySelector('#install').onclick = installApp;
     const help = () => ($app.querySelector('#modehelp').textContent = MODE_HELP[newMode]);
     bindChoice($app, 'mode', (v) => { newMode = v; help(); });
     help();
     startRoomWatch();
     renderRoomList();
+  }
+
+  // ---------- 앱으로 설치 (크롬 '앱 설치' / 홈 화면에 추가) ----------
+  let installPrompt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); // 크롬 기본 안내 대신 처음 화면의 설치 버튼으로
+    installPrompt = e;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    toast('앱으로 설치했어요. 홈 화면의 아이콘으로 열 수 있어요.');
+    if (!session) render();
+  });
+  // 이미 설치한 앱으로 열었으면 설치 버튼을 숨김
+  const installed = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  async function installApp() {
+    if (installPrompt) {
+      const p = installPrompt;
+      installPrompt = null;
+      p.prompt();
+      try { await p.userChoice; } catch {}
+      return;
+    }
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    openModal(`<h3>📲 앱으로 설치하기</h3>
+      ${ios ? `<ol class="steps"><li>Safari 아래(또는 위)의 <b>공유 버튼(□↑)</b>을 누르세요.</li><li><b>홈 화면에 추가</b>를 누르세요.</li><li>오른쪽 위 <b>추가</b>를 누르면 홈 화면에 아이콘이 생겨요.</li></ol>`
+        : `<ol class="steps"><li>크롬 오른쪽 위 <b>⋮ 메뉴</b>를 누르세요.</li><li><b>앱 설치</b> (또는 <b>홈 화면에 추가</b> → <b>설치</b>)를 누르세요.</li><li>홈 화면(앱 목록)에 생긴 아이콘으로 열면 주소창 없이 전체 화면으로 써요.</li></ol>
+        <div class="sub">메뉴에 '앱 설치'가 안 보이면 크롬을 최신으로 업데이트하고, 이 주소(https)로 다시 열어 보세요.</div>`}
+      <button class="btn accent wide" data-close>확인</button>`);
   }
 
   let stopWatch = null;
