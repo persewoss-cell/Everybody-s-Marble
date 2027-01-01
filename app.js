@@ -496,7 +496,8 @@
   function renderHome() {
     const params = new URLSearchParams(location.search);
     $app.innerHTML = `${topbar()}<div class="wrap narrow">
-      <div class="hero"><img class="logo" src="icon-192.png" alt="" width="96" height="96"><h1>모두의 마블 보조앱</h1><p>보드게임 돈 계산을 각자 휴대폰·태블릿으로</p></div>
+      <div class="hero"><img class="logo" src="icon-192.png" alt="" width="96" height="96"><h1>모두의 마블 보조앱</h1><p>보드게임 돈 계산을 각자 휴대폰·태블릿으로</p>
+        ${installed() ? '' : `<button class="installbtn" id="install"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0l-4.5-4.5M12 14l4.5-4.5" /><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" /></svg>앱 설치</button>`}</div>
       <div class="card">
         <label class="field"><span>내 이름</span><input type="text" id="name" maxlength="12" placeholder="예: 홍길동" value="${esc(lastName())}"></label>
         <div class="sub">튕겼다면 같은 이름으로 같은 방에 들어가면 그대로 이어져요.</div>
@@ -521,7 +522,6 @@
       </div>
       <div class="row mt"><button class="btn secondary" id="rules">규칙 요약</button>
         <a class="btn secondary" href="rulebook.pdf" download="모두의마블_보조앱_룰북.pdf" target="_blank">📖 룰북 PDF</a></div>
-      ${installed() ? '' : '<button class="btn secondary wide mt" id="install">📲 이 기기에 앱으로 설치</button>'}
       <div class="maker">만든이: 강형권 선생님</div>
     </div>`;
     bindTop();
